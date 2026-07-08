@@ -9,38 +9,50 @@ explicitly out of scope for v1.)
 
 ---
 
-## 1. The three pieces
+## 1. Two pieces: one app, one file
 
-The system is deliberately split so that heavy code ships once and lightweight
-content ships many times.
+There is a **single unified app** with two modes, and the **`.deck` file** it
+reads and writes. The app ships once per person; the files travel many times.
 
 | Piece | What it is | How it travels | How often |
 | --- | --- | --- | --- |
-| **Player** (render app) | A static web app that opens a deck file and runs the show. Interprets layouts, runs the reflow engine, handles flow control and viewer clicks. | A URL or a saved offline web app (PWA / saved page). | Once per person. |
-| **Editor** (authoring app) | A static web app to design templates, author content, wire up flow, and export deck files. | A URL or saved web app. | Once per author. |
-| **Deck file** (`.deck`) | A single self-contained JSON document: layouts, content, flow graph, fonts, and **base64-embedded images**. Opens and runs in the Player with zero network. | Emailed / shared as a file. | Many times. |
+| **The app** | One static web app with two modes: **Present** (open a deck and run the show — reflow, flow control, viewer clicks) and **Edit** (design layouts, author content, wire flow, export). Same renderer drives both. | A URL or a saved offline web app (PWA). | Once per person. |
+| **Deck file** (`.deck`) | A single self-contained JSON document: layouts, content, flow graph, fonts, and **base64-embedded images**. Opens, runs, *and* edits in the app with zero network. | Emailed / shared as a file. | Many times. |
 
-**Why this split.** A `.deck` file is pure data. The code that knows how to
-render it lives in the Player. So a recipient installs the Player once, then can
-open any number of `.deck` files people email them — each file is small(ish) and
-carries its own images and layout, but not a copy of the runtime.
+**Why unify.** Editor and Player were previously split so the runtime could ship
+separately from content. But the runtime is *already* shipped once and content
+already travels as a separate `.deck` file — the split bought nothing and cost a
+duplicated renderer. Unifying means:
+
+- **Preview is the show.** Edit mode renders through the exact same code path as
+  Present mode, so what you author is pixel-for-pixel what viewers see. No "it
+  looked different in the player" class of bug.
+- **One thing to install.** A recipient installs the app once and can both *view*
+  decks people email them and *edit/author* their own. Distribution is one URL /
+  one PWA.
+- **No duplicated code.** The reflow, layout, and flow engines exist once and are
+  exercised by both modes.
+
+The app opens in **Present mode by default** when handed a `.deck` (so a recipient
+who just wants to watch isn't dropped into an editor), with a control to switch to
+**Edit mode**. A deck may be flagged **view-only** to hide editing for a given
+file (Section 4).
 
 ```
-  AUTHOR                          RECIPIENT
-  ┌──────────┐   export   ┌──────────┐   email   ┌──────────┐   open   ┌──────────┐
-  │  Editor  │ ─────────▶ │  .deck   │ ────────▶ │  .deck   │ ───────▶ │  Player  │
-  │  (once)  │            │  (JSON)  │           │  (JSON)  │          │  (once)  │
-  └──────────┘            └──────────┘           └──────────┘          └──────────┘
+  ┌──────────────────────────┐   export   ┌──────────┐   email   ┌──────────┐   open   ┌──────────────────────────┐
+  │   The app  ·  EDIT mode   │ ─────────▶ │  .deck   │ ────────▶ │  .deck   │ ───────▶ │  The app  · PRESENT mode  │
+  │      (installed once)     │            │  (JSON)  │           │  (JSON)  │          │      (installed once)     │
+  └──────────────────────────┘            └──────────┘           └──────────┘          └──────────────────────────┘
+        ▲  same renderer, same @core, one codebase — Edit and Present are two modes of one app  ▲
 ```
-
-Both apps share one core library (`@core`) so the Editor previews exactly what
-the Player will render — the reflow and layout code is identical in both.
 
 ---
 
-## 2. Shared core library (`@core`)
+## 2. Core library (`@core`)
 
-The single source of truth, imported by both apps. Contains no UI chrome.
+The single source of truth — the rendering/logic layer beneath the app's UI.
+Both modes call into it; it contains no UI chrome, so Present and Edit cannot
+drift apart.
 
 - **Schema & types** — the `.deck` data model and validation.
 - **Layout engine** — turns a layout + content into positioned, sized boxes in
@@ -87,7 +99,8 @@ A `.deck` file is one JSON object. Sketch (final field names TBD during build):
 {
   "format": "inhouse-deck",
   "version": 1,
-  "meta": { "title": "...", "author": "...", "created": "...", "aspectRatio": "16:9" },
+  "meta": { "title": "...", "author": "...", "created": "...", "aspectRatio": "16:9",
+            "viewOnly": false },   // viewOnly hides Edit mode for this file (courtesy lock)
 
   "assets": {
     // Deduplicated, content-addressed. Referenced by id everywhere else.
@@ -254,14 +267,16 @@ to the glyphs actually used at export time, and dedupe.
 - **Rendering:** DOM + CSS in the logical canvas, scaled by one transform.
   (DOM over `<canvas>` because we get the browser's text layout engine for free —
   essential for the reflow engine — and crisp text at any scale.)
-- **UI framework:** lightweight (Preact/Svelte/vanilla) — the Player especially
-  should be tiny and fast on mobile. Editor can be heavier.
+- **UI framework:** lightweight (Preact/Svelte/vanilla). Present mode must stay
+  tiny and fast on mobile; Edit-mode UI is loaded lazily (code-split) so a viewer
+  who never edits doesn't pay for the authoring UI on first paint.
 - **Packaging:**
-  - Player and Editor build to static assets; deployable to any static host or
-    saved as an offline PWA.
+  - One app builds to static assets; deployable to any static host or saved as an
+    offline PWA. Edit-mode chrome is a lazily loaded chunk.
   - `.deck` files are the interchange format — emailed, opened via file picker or
-    OS "open with," or fetched by URL.
-- **Build:** a small monorepo — `packages/core`, `apps/player`, `apps/editor`.
+    OS "open with," or fetched by URL. Opens in Present mode by default.
+- **Build:** a small monorepo — `packages/core` (engine) and `apps/app` (the
+  single unified app).
 - **No backend.** Optional convenience hosting later, never required.
 
 ---
@@ -275,8 +290,7 @@ inhouse-browser/
 ├── packages/
 │   └── core/                    ← @core: schema, layout, reflow, flow, renderer, serializer
 ├── apps/
-│   ├── player/                  ← the render app (ships once)
-│   └── editor/                  ← the authoring app (ships once)
+│   └── app/                     ← the single unified app (Present + Edit modes; ships once)
 └── examples/
     └── sunday-service.deck      ← sample content file
 ```
@@ -288,8 +302,8 @@ inhouse-browser/
 1. **`@core` schema + renderer** — define the `.deck` model; render a single
    hardcoded slide in the logical canvas with viewport scaling. *Proves the
    coordinate system and mobile scaling.*
-2. **Player MVP** — open a `.deck`, render hardcoded nodes, linear `onNext`
-   navigation, tap/click/keyboard. *Proves the "email a file, open in Player"
+2. **Present mode MVP** — open a `.deck`, render hardcoded nodes, linear `onNext`
+   navigation, tap/click/keyboard. *Proves the "email a file, open and watch"
    loop.*
 3. **Reflow engine** — paginating text slot; a template node expands to N
    slides. *Proves the headline auto-duplication feature.*
@@ -298,8 +312,9 @@ inhouse-browser/
 5. **Asset embedding** — base64 image import with downscale/WebP; font
    embedding + subsetting. *Proves self-contained, offline, email-friendly
    files.*
-6. **Editor MVP** — build layouts, bind content, wire flow, live preview via
-   `@core`, export `.deck`. *Closes the loop.*
+6. **Edit mode MVP** — build layouts, bind content, wire flow, live preview
+   (which is literally Present mode via `@core`), export `.deck`; mode toggle.
+   *Closes the loop within the one app.*
 
 Each milestone is independently demoable in a browser.
 
@@ -311,8 +326,10 @@ Each milestone is independently demoable in a browser.
   Player letterboxes on odd phone ratios)?
 - **Pagination granularity for scripture:** break at words, or keep whole verses
   together and show verse numbers?
-- **Editor hosting vs. Player hosting:** same origin or separate? Affects how a
-  recipient "installs once."
+- **View-only enforcement:** the `view-only` flag hides Edit mode, but since the
+  whole app is client-side it's a courtesy lock, not true DRM. Is that acceptable,
+  or do we need stronger protection for some decks? (Recommend: accept it as a
+  courtesy lock for v1.)
 - **`.deck` size ceiling for email:** target a soft cap (e.g. keep typical decks
   under ~5–10 MB) — drives how aggressively we downscale images.
 - **Deck integrity:** do we need versioning/migration when the schema evolves so
