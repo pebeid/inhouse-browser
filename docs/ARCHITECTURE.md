@@ -69,13 +69,23 @@ drift apart.
 
 ## 3. Coordinate system & mobile strategy
 
-Everything is authored in a **fixed logical canvas** (default `1280×720`, aspect
-ratio configurable per deck). All positions and sizes are stored in logical
-units, never device pixels.
+Everything is authored in a **logical canvas** whose aspect ratio has a
+**per-deck default set at design time** (`meta.aspectRatio`, default `16:9` →
+`1280×720`). All positions and sizes are stored in logical units, never device
+pixels.
 
-At runtime the Player scales the whole canvas to fit the viewport with a single
+At runtime the app scales the whole canvas to fit the viewport with a single
 CSS `transform: scale()` (letterboxing to preserve aspect ratio). One transform,
 computed from `viewportSize / logicalSize`, applied to the slide root.
+
+**Playback aspect override.** In Present mode the viewer may switch the aspect
+ratio away from the deck's default (e.g. show a 16:9 deck at 4:3). This changes
+the *logical canvas dimensions*, not just the letterboxing — so the layout is
+re-solved and paginating text is recomputed for the new box sizes (Section 5).
+Because layout + reflow are pure functions of the canvas size and are fast, this
+is a cheap live recompute. Slots are absolutely positioned, so v1 simply
+rescales/letterboxes into the new ratio; smarter cross-ratio slot anchoring is a
+post-v1 refinement.
 
 This is what makes mobile "just work": layout is resolution-independent, so a
 phone renders the identical layout, merely scaled down. Text that was measured
@@ -99,8 +109,9 @@ A `.deck` file is one JSON object. Sketch (final field names TBD during build):
 {
   "format": "inhouse-deck",
   "version": 1,
-  "meta": { "title": "...", "author": "...", "created": "...", "aspectRatio": "16:9",
-            "viewOnly": false },   // viewOnly hides Edit mode for this file (courtesy lock)
+  "meta": { "title": "...", "author": "...", "created": "...",
+            "aspectRatio": "16:9",  // design-time DEFAULT; viewer may override at playback
+            "viewOnly": false },    // viewOnly hides Edit mode for this file (courtesy lock)
 
   "assets": {
     // Deduplicated, content-addressed. Referenced by id everywhere else.
@@ -169,9 +180,9 @@ A `.deck` file is one JSON object. Sketch (final field names TBD during build):
 Key modeling decisions:
 
 - **Assets are embedded and deduped.** Images/fonts stored once under `assets`,
-  referenced by id. Base64 as you chose. Images are downscaled + re-encoded to
-  WebP on import to keep files email-friendly (a full-res photo becomes tens of
-  KB, not several MB).
+  referenced by id. Base64 as you chose. Images are re-encoded to **WebP and
+  downscaled to a max dimension** on import to keep files reasonable (a full-res
+  photo becomes tens of KB, not several MB). No hard size cap is enforced.
 - **Layout ≠ Node.** A *layout* is a reusable template (slots + styling). A
   *node* binds content to a layout. Change a layout once, every node using it
   updates.
@@ -195,9 +206,10 @@ and size.
 2. Render candidate text into an **offscreen measuring element** styled with the
    exact same font/size/width, using the embedded font so metrics match the
    Player precisely.
-3. Add content unit by unit (word, or verse for scripture) until the rendered
-   height would exceed the slot height. That's page 1. Start page 2 from the
-   overflow. Repeat until content is exhausted.
+3. Add content **word by word** until the rendered height would exceed the slot
+   height. That's page 1. Start page 2 from the overflow. Repeat until content is
+   exhausted. (v1 breaks at word boundaries only; it does not try to keep verses
+   or paragraphs intact — see nice-to-haves below.)
 4. Each page becomes one generated slide, all sharing the layout; only the
    paginating slot's text differs. Non-paginating slots (title, background
    image) repeat on every page (configurable: e.g. title only on first page).
@@ -207,13 +219,17 @@ and shaping. We measure real rendered height rather than estimating from
 character counts — accurate across scripts and fonts, and identical in Editor and
 Player because both use `@core` with the same embedded font.
 
-**Determinism.** Because logical units + embedded fonts are fixed, pagination is
-computed once and is identical on every device. We can pre-compute page counts at
-export time and store them, or compute lazily on open — either way the result is
-stable.
+**Determinism (per canvas size).** For a *given* logical canvas size + embedded
+font, pagination is deterministic and identical on every device. It is therefore
+recomputed whenever the canvas size changes — notably when the viewer overrides
+the aspect ratio at playback (Section 3). Because it's fast, computing lazily on
+open (and on aspect change) is fine; page counts can also be cached for the
+default ratio. **Pagination is not permanently baked into the file**, precisely
+because playback can change the box dimensions.
 
-**Nice-to-haves (post-v1):** keep-with-next (don't orphan a heading), break only
-at verse boundaries for scripture, hyphenation toggle, "balance last page."
+**Nice-to-haves (post-v1):** verse-aware breaking (don't split a verse) with
+optional verse numbers, keep-with-next (don't orphan a heading), hyphenation
+toggle, "balance last page."
 
 ---
 
@@ -320,19 +336,29 @@ Each milestone is independently demoable in a browser.
 
 ---
 
-## 11. Open questions / decisions still to make
+## 11. Decisions (resolved)
 
-- **Aspect ratio:** fixed 16:9, or author-selectable per deck (and how the
-  Player letterboxes on odd phone ratios)?
-- **Pagination granularity for scripture:** break at words, or keep whole verses
-  together and show verse numbers?
-- **View-only enforcement:** the `view-only` flag hides Edit mode, but since the
-  whole app is client-side it's a courtesy lock, not true DRM. Is that acceptable,
-  or do we need stronger protection for some decks? (Recommend: accept it as a
-  courtesy lock for v1.)
-- **`.deck` size ceiling for email:** target a soft cap (e.g. keep typical decks
-  under ~5–10 MB) — drives how aggressively we downscale images.
-- **Deck integrity:** do we need versioning/migration when the schema evolves so
-  old `.deck` files keep opening in newer Players? (Recommend: yes, `version`
-  field already reserved.)
+- **Aspect ratio — design default, overridable at playback.** The author sets a
+  **default aspect ratio** per deck in Edit mode (`meta.aspectRatio`). In Present
+  mode the viewer can **override** it (e.g. present a 16:9-designed deck on a 4:3
+  projector). Overriding changes the logical canvas dimensions, so the renderer
+  recomputes layout and re-paginates for the new size (see Section 3 and the
+  reflow coupling in Section 5). *Implication to handle:* slots are absolutely
+  positioned, so a layout designed for one ratio won't automatically look ideal
+  at another — v1 scales/letterboxes gracefully; slot anchoring rules for
+  cross-ratio layouts are a post-v1 refinement.
+- **Pagination — plain word-level breaks.** The reflow engine fills each box and
+  breaks at **word boundaries**, ignoring verse/paragraph structure. Simple and
+  works for any prose. (Verse-aware "don't split a verse" breaking and verse
+  numbering are noted as post-v1 nice-to-haves in Section 5, not v1.)
+- **File size — no hard cap, compress sensibly.** On import, images are converted
+  to **WebP and downscaled to a max dimension**, but we don't chase a byte target.
+  Keeps files reasonable for email without a rigid ceiling. (A soft warning when a
+  deck gets very large is an easy later add.)
+- **View-only enforcement — courtesy lock (v1).** `meta.viewOnly` hides Edit mode
+  but, since everything is client-side, it is a courtesy lock, not DRM. Accepted
+  for v1.
+- **Schema versioning — yes.** The `version` field is authoritative; newer app
+  builds migrate older `.deck` files on open so decks keep working as the schema
+  evolves.
 ```
