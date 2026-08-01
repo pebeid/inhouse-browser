@@ -78,14 +78,14 @@ At runtime the app scales the whole canvas to fit the viewport with a single
 CSS `transform: scale()` (letterboxing to preserve aspect ratio). One transform,
 computed from `viewportSize / logicalSize`, applied to the slide root.
 
-**Playback aspect override.** In Present mode the viewer may switch the aspect
-ratio away from the deck's default (e.g. show a 16:9 deck at 4:3). This changes
-the *logical canvas dimensions*, not just the letterboxing — so the layout is
-re-solved and paginating text is recomputed for the new box sizes (Section 5).
-Because layout + reflow are pure functions of the canvas size and are fast, this
-is a cheap live recompute. Slots are absolutely positioned, so v1 simply
-rescales/letterboxes into the new ratio; smarter cross-ratio slot anchoring is a
-post-v1 refinement.
+**Aspect ratio is fixed at present time.** The aspect ratio is chosen by the
+author and can only be changed in **Edit mode** — never at playback. Present mode
+takes the deck's logical canvas as given and only *scales and letterboxes* it to
+the viewport; it never reshapes the canvas. This is deliberate: changing aspect
+ratio reshapes absolutely-positioned slots and can make a layout look wrong, so
+the change belongs where a human can see the result and fix it. It also keeps
+Present mode dead simple (one scale transform, no re-layout) and makes pagination
+fully deterministic per deck (Section 5).
 
 This is what makes mobile "just work": layout is resolution-independent, so a
 phone renders the identical layout, merely scaled down. Text that was measured
@@ -110,7 +110,7 @@ A `.deck` file is one JSON object. Sketch (final field names TBD during build):
   "format": "inhouse-deck",
   "version": 1,
   "meta": { "title": "...", "author": "...", "created": "...",
-            "aspectRatio": "16:9",  // design-time DEFAULT; viewer may override at playback
+            "aspectRatio": "16:9",  // set in Edit mode only; fixed during playback
             "viewOnly": false },    // viewOnly hides Edit mode for this file (courtesy lock)
 
   "assets": {
@@ -219,13 +219,13 @@ and shaping. We measure real rendered height rather than estimating from
 character counts — accurate across scripts and fonts, and identical in Editor and
 Player because both use `@core` with the same embedded font.
 
-**Determinism (per canvas size).** For a *given* logical canvas size + embedded
-font, pagination is deterministic and identical on every device. It is therefore
-recomputed whenever the canvas size changes — notably when the viewer overrides
-the aspect ratio at playback (Section 3). Because it's fast, computing lazily on
-open (and on aspect change) is fine; page counts can also be cached for the
-default ratio. **Pagination is not permanently baked into the file**, precisely
-because playback can change the box dimensions.
+**Determinism.** The logical canvas size is fixed at present time (aspect ratio
+only changes in Edit mode), and fonts are embedded — so for a given deck,
+pagination is fully deterministic and identical on every device. It can be
+computed lazily on open, or the page counts pre-computed and cached in the file;
+either way the result is stable across every viewer. Re-pagination only ever
+happens in Edit mode (when the author changes text, font, size, box, or aspect
+ratio) — never during playback.
 
 **Nice-to-haves (post-v1):** verse-aware breaking (don't split a verse) with
 optional verse numbers, keep-with-next (don't orphan a heading), hyphenation
@@ -338,15 +338,15 @@ Each milestone is independently demoable in a browser.
 
 ## 11. Decisions (resolved)
 
-- **Aspect ratio — design default, overridable at playback.** The author sets a
-  **default aspect ratio** per deck in Edit mode (`meta.aspectRatio`). In Present
-  mode the viewer can **override** it (e.g. present a 16:9-designed deck on a 4:3
-  projector). Overriding changes the logical canvas dimensions, so the renderer
-  recomputes layout and re-paginates for the new size (see Section 3 and the
-  reflow coupling in Section 5). *Implication to handle:* slots are absolutely
-  positioned, so a layout designed for one ratio won't automatically look ideal
-  at another — v1 scales/letterboxes gracefully; slot anchoring rules for
-  cross-ratio layouts are a post-v1 refinement.
+- **Aspect ratio — set in Edit mode only.** The author chooses the aspect ratio
+  per deck (`meta.aspectRatio`), and it can be changed **only in Edit mode**.
+  Present mode never changes it — it just scales and letterboxes the fixed canvas
+  to the viewport. Rationale: changing aspect ratio reshapes absolutely-positioned
+  slots and can make a layout look wrong, so the change belongs where the author
+  can see and manually fix the result. This also keeps Present mode trivial (one
+  scale transform) and pagination fully deterministic per deck. (If we later want
+  cross-ratio presenting, the author would save distinct layouts/decks per ratio —
+  no silent playback reflow.)
 - **Pagination — plain word-level breaks.** The reflow engine fills each box and
   breaks at **word boundaries**, ignoring verse/paragraph structure. Simple and
   works for any prose. (Verse-aware "don't split a verse" breaking and verse
